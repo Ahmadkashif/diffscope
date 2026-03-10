@@ -1,3 +1,6 @@
+# diffscope target repo
+target/
+
 # Logs
 logs
 *.log
