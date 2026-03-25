@@ -75,6 +75,7 @@ export interface LensFinding {
   comment: string;
   file?: string;
   lineRef?: string;
+  severity?: 'critical' | 'major' | 'minor';
 }
 
 export interface ReviewResults {

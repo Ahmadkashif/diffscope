@@ -39,10 +39,13 @@ Respond ONLY with valid JSON in this exact format, no other text:
   "findings": [
     {
       "comment": "Your review comment — written as you'd write it on a real PR",
-      "lineRef": "L42-L50 or null if not line-specific"
+      "lineRef": "L42-L50 or null if not line-specific",
+      "severity": "critical | major | minor"
     }
   ]
 }
+
+Only mark a finding "critical" if it would block the PR — bugs, data loss, security issues, or broken functionality. Most findings should be "major" or "minor".
 
 If you have no findings, respond with: {"findings": []}
 Do NOT pad with low-value comments. Only speak up when you'd actually leave a comment on a real PR.`;
@@ -73,14 +76,17 @@ ${fileList}
 YOUR PER-FILE REVIEW COMMENTS:
 ${findingsList || '(no findings from per-file review)'}
 
-Look for: duplicated logic across files, missing connections, orphaned changes, inconsistent approaches, integration gaps. Only raise concerns you'd actually comment on in a real review.
+Look for: duplicated logic across files, missing connections, orphaned changes, inconsistent approaches, integration gaps.
+
+Respond with exactly ONE finding. Summarize the single most important cross-cutting observation in one sentence. If nothing stands out, say the changes look coherent.
 
 Respond ONLY with valid JSON:
 {
   "findings": [
     {
-      "comment": "Cross-file review comment",
-      "lineRef": null
+      "comment": "One-sentence summary of the most important cross-cutting concern, or state the PR looks sound.",
+      "lineRef": null,
+      "severity": "critical"
     }
   ]
 }`;

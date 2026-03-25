@@ -7,7 +7,6 @@ import { runReview } from './lens-runner.js';
 import { allLenses } from './lenses/index.js';
 import { renderMarkdown } from './renderer.js';
 import { loadEnv, getHostAlias, getGhAccount } from './env.js';
-import { buildReviewPayload, submitPendingReview } from './github-reviewer.js';
 
 function parseUrl(url: string): { owner: string; repo: string; prNumber: number } | null {
   const match = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
@@ -113,18 +112,9 @@ async function main(): Promise<void> {
     process.exit(5);
   }
 
-  // Render output
+  // Render output to terminal
   const output = renderMarkdown(prData, results);
   process.stdout.write(output + '\n');
-
-  // Submit pending review to GitHub
-  process.stderr.write('\nSubmitting pending review to GitHub...\n');
-  try {
-    const payload = buildReviewPayload(prData, results);
-    await submitPendingReview(owner, repo, prNumber, payload);
-  } catch (error) {
-    process.stderr.write(`Warning: Failed to submit pending review: ${error instanceof Error ? error.message : error}\n`);
-  }
 }
 
 main().catch(error => {

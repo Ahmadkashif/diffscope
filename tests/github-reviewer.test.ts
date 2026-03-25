@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseLineRef, buildReviewPayload } from '../src/github-reviewer.js';
+import { parseLineRef, buildReviewPayload, sanitizePayload } from '../src/github-reviewer.js';
 import { PRData, ReviewResults, LensResult } from '../src/types.js';
 
 describe('parseLineRef', () => {
@@ -66,7 +66,7 @@ function makeResults(overrides?: Partial<ReviewResults>): ReviewResults {
 }
 
 describe('buildReviewPayload', () => {
-  it('maps findings with lineRef to inline comments', () => {
+  it('maps critical findings with lineRef to inline comments', () => {
     const fileResults = new Map<string, { lens: string; result: LensResult }[]>();
     fileResults.set('src/handler.ts', [
       {
@@ -74,8 +74,8 @@ describe('buildReviewPayload', () => {
         result: {
           status: 'success',
           findings: [
-            { comment: 'Null check missing', lineRef: 'L42' },
-            { comment: 'Race condition here', lineRef: 'L10-L15' },
+            { comment: 'Null check missing', lineRef: 'L42', severity: 'critical' },
+            { comment: 'Race condition here', lineRef: 'L10-L15', severity: 'critical' },
           ],
         },
       },
@@ -97,7 +97,7 @@ describe('buildReviewPayload', () => {
     });
   });
 
-  it('puts findings without lineRef in body', () => {
+  it('excludes major findings from payload', () => {
     const fileResults = new Map<string, { lens: string; result: LensResult }[]>();
     fileResults.set('src/utils.ts', [
       {
@@ -105,7 +105,7 @@ describe('buildReviewPayload', () => {
         result: {
           status: 'success',
           findings: [
-            { comment: 'Why is this file changed?' },
+            { comment: 'Why is this file changed?', severity: 'major' },
           ],
         },
       },
@@ -114,34 +114,49 @@ describe('buildReviewPayload', () => {
     const payload = buildReviewPayload(makePRData(), makeResults({ fileResults }));
 
     expect(payload.comments).toHaveLength(0);
-    expect(payload.body).toContain('`src/utils.ts`');
-    expect(payload.body).toContain('Why is this file changed?');
+    expect(payload.body).not.toContain('Why is this file changed?');
   });
 
-  it('puts cross-file findings in body', () => {
-    const payload = buildReviewPayload(makePRData(), makeResults({
-      synthesisResult: {
-        status: 'success',
-        findings: [
-          { comment: 'Inconsistent error handling' },
-        ],
+  it('excludes minor findings from payload', () => {
+    const fileResults = new Map<string, { lens: string; result: LensResult }[]>();
+    fileResults.set('src/utils.ts', [
+      {
+        lens: 'modularity',
+        result: {
+          status: 'success',
+          findings: [
+            { comment: 'Consider extracting this', severity: 'minor' },
+            { comment: 'Nit: naming', lineRef: 'L5', severity: 'minor' },
+          ],
+        },
       },
-    }));
+    ]);
+
+    const payload = buildReviewPayload(makePRData(), makeResults({ fileResults }));
 
     expect(payload.comments).toHaveLength(0);
-    expect(payload.body).toContain('Cross-cutting concerns');
-    expect(payload.body).toContain('Inconsistent error handling');
   });
 
-  it('handles empty results', () => {
-    const payload = buildReviewPayload(makePRData(), makeResults());
+  it('excludes findings without severity from payload', () => {
+    const fileResults = new Map<string, { lens: string; result: LensResult }[]>();
+    fileResults.set('src/utils.ts', [
+      {
+        lens: 'necessity',
+        result: {
+          status: 'success',
+          findings: [
+            { comment: 'No severity field', lineRef: 'L10' },
+          ],
+        },
+      },
+    ]);
+
+    const payload = buildReviewPayload(makePRData(), makeResults({ fileResults }));
 
     expect(payload.comments).toHaveLength(0);
-    expect(payload.body).toContain('0 files reviewed');
-    expect(payload.body).toContain('0 inline comments');
   });
 
-  it('handles mixed inline and non-inline findings', () => {
+  it('only critical findings appear in comments', () => {
     const fileResults = new Map<string, { lens: string; result: LensResult }[]>();
     fileResults.set('src/api.ts', [
       {
@@ -149,8 +164,10 @@ describe('buildReviewPayload', () => {
         result: {
           status: 'success',
           findings: [
-            { comment: 'Inline comment', lineRef: 'L5' },
-            { comment: 'General comment' },
+            { comment: 'Critical bug', lineRef: 'L5', severity: 'critical' },
+            { comment: 'Major concern', lineRef: 'L10', severity: 'major' },
+            { comment: 'Minor nit', lineRef: 'L15', severity: 'minor' },
+            { comment: 'No severity', lineRef: 'L20' },
           ],
         },
       },
@@ -159,8 +176,70 @@ describe('buildReviewPayload', () => {
     const payload = buildReviewPayload(makePRData(), makeResults({ fileResults }));
 
     expect(payload.comments).toHaveLength(1);
-    expect(payload.comments[0].body).toBe('Inline comment');
-    expect(payload.body).toContain('General comment');
+    expect(payload.comments[0].body).toBe('Critical bug');
+  });
+
+  it('body is synthesis one-liner', () => {
+    const payload = buildReviewPayload(makePRData(), makeResults({
+      synthesisResult: {
+        status: 'success',
+        findings: [
+          { comment: 'Inconsistent error handling across files', severity: 'critical' },
+        ],
+      },
+    }));
+
+    expect(payload.body).toBe('*diffscope — Inconsistent error handling across files*');
+    // No newlines in body
+    expect(payload.body).not.toContain('\n');
+  });
+
+  it('body fallback when no synthesis', () => {
+    const fileResults = new Map<string, { lens: string; result: LensResult }[]>();
+    fileResults.set('src/a.ts', [
+      {
+        lens: 'fragility',
+        result: {
+          status: 'success',
+          findings: [{ comment: 'Bug', lineRef: 'L1', severity: 'critical' }],
+        },
+      },
+    ]);
+
+    const payload = buildReviewPayload(makePRData(), makeResults({ fileResults }));
+
+    expect(payload.body).toBe('*diffscope — 1 files reviewed*');
+    expect(payload.body).not.toContain('\n');
+  });
+
+  it('handles empty results', () => {
+    const payload = buildReviewPayload(makePRData(), makeResults());
+
+    expect(payload.comments).toHaveLength(0);
+    expect(payload.body).toBe('*diffscope — 0 files reviewed*');
+  });
+
+  it('drops non-inline critical findings from GitHub review', () => {
+    const fileResults = new Map<string, { lens: string; result: LensResult }[]>();
+    fileResults.set('src/api.ts', [
+      {
+        lens: 'fragility',
+        result: {
+          status: 'success',
+          findings: [
+            { comment: 'Critical inline', lineRef: 'L5', severity: 'critical' },
+            { comment: 'Critical no line', severity: 'critical' },
+          ],
+        },
+      },
+    ]);
+
+    const payload = buildReviewPayload(makePRData(), makeResults({ fileResults }));
+
+    expect(payload.comments).toHaveLength(1);
+    expect(payload.comments[0].body).toBe('Critical inline');
+    // Non-inline critical finding not in body either
+    expect(payload.body).not.toContain('Critical no line');
   });
 
   it('skips error lens results', () => {
@@ -174,7 +253,7 @@ describe('buildReviewPayload', () => {
         lens: 'necessity',
         result: {
           status: 'success',
-          findings: [{ comment: 'Valid finding', lineRef: 'L1' }],
+          findings: [{ comment: 'Valid finding', lineRef: 'L1', severity: 'critical' }],
         },
       },
     ]);
@@ -185,12 +264,20 @@ describe('buildReviewPayload', () => {
     expect(payload.comments[0].body).toBe('Valid finding');
   });
 
-  it('includes warnings in body', () => {
-    const payload = buildReviewPayload(makePRData(), makeResults({
-      warnings: ['Review incomplete for src/broken.ts'],
-    }));
+  it('buildReviewPayload output never contains an event key', () => {
+    const fileResults = new Map<string, { lens: string; result: LensResult }[]>();
+    fileResults.set('src/a.ts', [
+      {
+        lens: 'fragility',
+        result: {
+          status: 'success',
+          findings: [{ comment: 'Issue', lineRef: 'L10', severity: 'critical' }],
+        },
+      },
+    ]);
 
-    expect(payload.body).toContain('Review incomplete for src/broken.ts');
+    const payload = buildReviewPayload(makePRData(), makeResults({ fileResults }));
+    expect('event' in payload).toBe(false);
   });
 
   it('handles multiple files', () => {
@@ -200,7 +287,7 @@ describe('buildReviewPayload', () => {
         lens: 'fragility',
         result: {
           status: 'success',
-          findings: [{ comment: 'Issue in A', lineRef: 'L10' }],
+          findings: [{ comment: 'Issue in A', lineRef: 'L10', severity: 'critical' }],
         },
       },
     ]);
@@ -209,7 +296,7 @@ describe('buildReviewPayload', () => {
         lens: 'fragility',
         result: {
           status: 'success',
-          findings: [{ comment: 'Issue in B', lineRef: 'L20' }],
+          findings: [{ comment: 'Issue in B', lineRef: 'L20', severity: 'critical' }],
         },
       },
     ]);
@@ -219,5 +306,19 @@ describe('buildReviewPayload', () => {
     expect(payload.comments).toHaveLength(2);
     expect(payload.comments[0].path).toBe('src/a.ts');
     expect(payload.comments[1].path).toBe('src/b.ts');
+  });
+});
+
+describe('review safety', () => {
+  it('sanitizePayload throws if event is present', () => {
+    const tainted = { body: 'test', comments: [], event: 'APPROVE' } as any;
+    expect(() => sanitizePayload(tainted)).toThrow('forbidden "event" field');
+  });
+
+  it('sanitizePayload passes clean payloads through unchanged', () => {
+    const clean = { body: 'test', comments: [{ path: 'a.ts', line: 1, body: 'x' }] };
+    const result = sanitizePayload(clean);
+    expect(result).toEqual(clean);
+    expect('event' in result).toBe(false);
   });
 });

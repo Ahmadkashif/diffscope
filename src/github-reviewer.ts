@@ -15,6 +15,15 @@ interface ReviewComment {
 interface GitHubReviewPayload {
   body: string;
   comments: ReviewComment[];
+  event?: never;
+}
+
+export function sanitizePayload(payload: GitHubReviewPayload): GitHubReviewPayload {
+  const { event, ...clean } = payload as GitHubReviewPayload & { event?: unknown };
+  if (event !== undefined) {
+    throw new Error('Review payload contained forbidden "event" field — aborting submission');
+  }
+  return clean as GitHubReviewPayload;
 }
 
 export function parseLineRef(lineRef: string | undefined | null): { startLine?: number; endLine: number } | null {
@@ -42,16 +51,13 @@ export function parseLineRef(lineRef: string | undefined | null): { startLine?: 
 
 export function buildReviewPayload(prData: PRData, results: ReviewResults): GitHubReviewPayload {
   const comments: ReviewComment[] = [];
-  const bodyParts: string[] = [];
 
-  // Per-file findings
+  // Per-file findings — critical only, inline only
   for (const [filePath, lensResults] of results.fileResults) {
     const findings = lensResults
       .filter(r => r.result.status === 'success')
       .flatMap(r => r.result.findings)
-      .filter(f => f.comment);
-
-    const nonInlineFindings: LensFinding[] = [];
+      .filter(f => f.comment && f.severity === 'critical');
 
     for (const finding of findings) {
       const parsed = parseLineRef(finding.lineRef);
@@ -65,50 +71,20 @@ export function buildReviewPayload(prData: PRData, results: ReviewResults): GitH
           comment.start_line = parsed.startLine;
         }
         comments.push(comment);
-      } else {
-        nonInlineFindings.push(finding);
       }
-    }
-
-    // Non-inline findings go in the body
-    if (nonInlineFindings.length > 0) {
-      bodyParts.push(`**\`${filePath}\`**`);
-      for (const f of nonInlineFindings) {
-        bodyParts.push(`- ${f.comment}`);
-      }
-      bodyParts.push('');
+      // Non-inline critical findings are dropped from GitHub review
+      // (body must stay one-line; they remain visible in renderer output)
     }
   }
 
-  // Cross-file synthesis findings
-  const crossFindings = results.synthesisResult?.status === 'success'
-    ? results.synthesisResult.findings.filter(f => f.comment)
-    : [];
+  // Body = synthesis one-liner
+  const synthesisComment = results.synthesisResult?.status === 'success'
+    ? results.synthesisResult.findings.find(f => f.comment)?.comment
+    : undefined;
 
-  if (crossFindings.length > 0) {
-    bodyParts.push('**Cross-cutting concerns**');
-    for (const f of crossFindings) {
-      bodyParts.push(`- ${f.comment}`);
-    }
-    bodyParts.push('');
-  }
-
-  // Warnings
-  if (results.warnings.length > 0) {
-    for (const w of results.warnings) {
-      bodyParts.push(`> ${w}`);
-    }
-    bodyParts.push('');
-  }
-
-  // Build summary body
-  const filesReviewed = results.fileResults.size;
-  const totalInline = comments.length;
-  const header = `*diffscope review — ${filesReviewed} files reviewed, ${totalInline} inline comments*`;
-
-  const body = bodyParts.length > 0
-    ? `${header}\n\n${bodyParts.join('\n')}`
-    : header;
+  const body = synthesisComment
+    ? `*diffscope — ${synthesisComment}*`
+    : `*diffscope — ${results.fileResults.size} files reviewed*`;
 
   return { body, comments };
 }
@@ -119,11 +95,11 @@ export async function submitPendingReview(
   prNumber: number,
   payload: GitHubReviewPayload
 ): Promise<void> {
-  // Write payload to temp file
+  const safePayload = sanitizePayload(payload);
   const tmpFile = join(tmpdir(), `diffscope-review-${randomBytes(4).toString('hex')}.json`);
 
   try {
-    await writeFile(tmpFile, JSON.stringify(payload), 'utf-8');
+    await writeFile(tmpFile, JSON.stringify(safePayload), 'utf-8');
 
     const response = await run('gh', [
       'api', '--method', 'POST',
@@ -131,15 +107,33 @@ export async function submitPendingReview(
       '--input', tmpFile,
     ]);
 
-    // Parse response to get review URL
-    try {
-      const result = JSON.parse(response);
-      if (result.html_url) {
-        process.stderr.write(`Pending review created: ${result.html_url}\n`);
-      } else {
-        process.stderr.write(`Pending review created on ${owner}/${repo}#${prNumber}\n`);
+    const result = JSON.parse(response);
+
+    if (result.state !== 'PENDING') {
+      // Auto-dismiss the accidentally submitted review
+      const reviewId = result.id;
+      if (reviewId) {
+        process.stderr.write(`Review ${reviewId} was not PENDING (state: ${result.state}) — dismissing...\n`);
+        try {
+          await run('gh', [
+            'api', '--method', 'PUT',
+            `repos/${owner}/${repo}/pulls/${prNumber}/reviews/${reviewId}/dismissals`,
+            '-f', 'message=Auto-dismissed by diffscope: review was not in PENDING state',
+          ]);
+          process.stderr.write(`Review ${reviewId} dismissed.\n`);
+        } catch (dismissError) {
+          process.stderr.write(`Failed to dismiss review ${reviewId}: ${dismissError instanceof Error ? dismissError.message : dismissError}\n`);
+        }
       }
-    } catch {
+      throw new Error(
+        `Review safety check failed: expected state "PENDING" but got "${result.state}". ` +
+        `Review ID: ${reviewId ?? 'unknown'}.`
+      );
+    }
+
+    if (result.html_url) {
+      process.stderr.write(`Pending review created: ${result.html_url}\n`);
+    } else {
       process.stderr.write(`Pending review created on ${owner}/${repo}#${prNumber}\n`);
     }
   } finally {

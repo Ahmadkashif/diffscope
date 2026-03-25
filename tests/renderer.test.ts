@@ -27,9 +27,9 @@ describe('renderMarkdown', () => {
   it('renders header with PR info', () => {
     const output = renderMarkdown(makePRData(), makeResults());
 
-    expect(output).toContain('# diffscope — Fix timeout bug');
-    expect(output).toContain('**Author:** testuser');
-    expect(output).toContain('main ← fix-timeout');
+    expect(output).toContain('diffscope review: Fix timeout bug');
+    expect(output).toContain('Author: testuser');
+    expect(output).toContain('fix-timeout -> main');
   });
 
   it('renders per-file findings', () => {
@@ -40,8 +40,8 @@ describe('renderMarkdown', () => {
         result: {
           status: 'success',
           findings: [
-            { comment: 'This could throw if user is null', lineRef: 'L42' },
-            { comment: 'Missing error handling', lineRef: 'L50-L55' },
+            { comment: 'This could throw if user is null', lineRef: 'L42', severity: 'critical' },
+            { comment: 'Missing error handling', lineRef: 'L50-L55', severity: 'major' },
           ],
         },
       },
@@ -49,23 +49,23 @@ describe('renderMarkdown', () => {
 
     const output = renderMarkdown(makePRData(), makeResults({ fileResults }));
 
-    expect(output).toContain('## `src/handler.ts`');
-    expect(output).toContain('**L42:**');
+    expect(output).toContain('src/handler.ts');
+    expect(output).toContain('[CRITICAL] (L42)');
     expect(output).toContain('This could throw if user is null');
-    expect(output).toContain('**L50-L55:**');
+    expect(output).toContain('[MAJOR] (L50-L55)');
   });
 
-  it('renders cross-cutting concerns', () => {
+  it('renders synthesis', () => {
     const output = renderMarkdown(makePRData(), makeResults({
       synthesisResult: {
         status: 'success',
         findings: [
-          { comment: 'Inconsistent error handling across files' },
+          { comment: 'Inconsistent error handling across files', severity: 'critical' },
         ],
       },
     }));
 
-    expect(output).toContain('## Cross-cutting concerns');
+    expect(output).toContain('[CRITICAL]');
     expect(output).toContain('Inconsistent error handling across files');
   });
 
@@ -74,13 +74,13 @@ describe('renderMarkdown', () => {
       warnings: ['Review incomplete for src/broken.ts'],
     }));
 
-    expect(output).toContain('## Warnings');
+    expect(output).toContain('Warnings');
     expect(output).toContain('Review incomplete for src/broken.ts');
   });
 
   it('shows "no findings" message when empty', () => {
     const output = renderMarkdown(makePRData(), makeResults());
-    expect(output).toContain('No findings — this PR looks clean.');
+    expect(output).toContain('No findings');
   });
 
   it('skips files with no findings', () => {
@@ -100,13 +100,13 @@ describe('renderMarkdown', () => {
 
     const output = renderMarkdown(makePRData(), makeResults({ fileResults }));
 
-    expect(output).not.toContain('`src/clean.ts`');
-    expect(output).toContain('`src/buggy.ts`');
+    expect(output).not.toContain('src/clean.ts');
+    expect(output).toContain('src/buggy.ts');
   });
 
   it('renders footer with file count', () => {
     const output = renderMarkdown(makePRData(), makeResults());
-    expect(output).toContain('diffscope v1');
+    expect(output).toContain('diffscope');
     expect(output).toContain('0 files');
   });
 
@@ -123,7 +123,7 @@ describe('renderMarkdown', () => {
     ]);
 
     const output = renderMarkdown(makePRData(), makeResults({ fileResults }));
-    expect(output).not.toContain('**null:**');
+    expect(output).not.toContain('(null)');
     expect(output).toContain('General concern');
   });
 });

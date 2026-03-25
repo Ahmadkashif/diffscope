@@ -179,6 +179,9 @@ function validateFindings(parsed: unknown): LensResult {
       comment: String(f.comment ?? ''),
       lineRef: f.lineRef ? String(f.lineRef) : undefined,
       file: f.file ? String(f.file) : undefined,
+      severity: ['critical', 'major', 'minor'].includes(String(f.severity))
+        ? String(f.severity) as 'critical' | 'major' | 'minor'
+        : undefined,
     })),
   };
 }
